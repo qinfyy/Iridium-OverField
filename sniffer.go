@@ -27,6 +27,8 @@ type Packet struct {
 	PacketName string      `json:"packetName"`
 	Object     interface{} `json:"object"`
 	Raw        []byte      `json:"raw"`
+
+	Head *PacketHead `json:"-"` // 不参与 JSON 序列化
 }
 
 var headName = "PacketHead"
@@ -158,8 +160,6 @@ func (s *session) handleProtoPacket(head *PacketHead, headLen uint16, fromServer
 	}
 	bodyBin := s.data[uint32(headLen)+tcpHeadSize : uint32(headLen)+head.BodyLen+tcpHeadSize]
 
-	// fmt.Println(head)
-
 	bodyBin = handleFlag(head.Flag, bodyBin)
 
 	objectJson, err := parseProtoToInterface(uint16(head.MsgId), bodyBin)
@@ -169,9 +169,9 @@ func (s *session) handleProtoPacket(head *PacketHead, headLen uint16, fromServer
 			fmt.Printf("err body:%s\n", base64.StdEncoding.EncodeToString(bodyBin))
 			goto to
 		}
-		buildPacketToSend(bodyBin, s.fromServer, timestamp, uint16(head.MsgId), bodyPb)
+		buildPacketToSend(bodyBin, s.fromServer, timestamp, uint16(head.MsgId), bodyPb, head)
 	} else {
-		buildPacketToSend(bodyBin, fromServer, timestamp, uint16(head.MsgId), objectJson)
+		buildPacketToSend(bodyBin, fromServer, timestamp, uint16(head.MsgId), objectJson, head)
 	}
 
 to:
@@ -193,14 +193,15 @@ func handleFlag(flag uint32, body []byte) []byte {
 	}
 }
 
-func buildPacketToSend(data []byte, fromSever bool, timestamp time.Time, packetId uint16, objectJson interface{}) {
+func buildPacketToSend(data []byte, fromServer bool, timestamp time.Time, packetId uint16, objectJson interface{}, head *PacketHead) {
 	packet := &Packet{
 		Time:       timestamp.UnixMilli(),
-		FromServer: fromSever,
+		FromServer: fromServer,
 		PacketId:   packetId,
 		PacketName: GetProtoNameById(packetId),
 		Object:     objectJson,
 		Raw:        data,
+		Head:       head, // ← 新增
 	}
 
 	jsonResult, err := json.Marshal(packet)
@@ -229,13 +230,27 @@ func logPacket(packet *Packet) {
 		forward = "<-i"
 	}
 
-	log.Println(color.GreenString(from),
+	// 默认元数据（当 head 为空时）
+	meta := fmt.Sprintf("(rawsize=%d)", len(packet.Raw))
+
+	// 如果有 head，打印详细元数据
+	if packet.Head != nil {
+		meta = fmt.Sprintf("(packet_id=%d, flag=%d, seq_id=%d, total_pack_count=%d, rawsize=%d)",
+			packet.Head.PacketId,
+			packet.Head.Flag,
+			packet.Head.SeqId,
+			packet.Head.TotalPackCount,
+			len(packet.Raw))
+	}
+
+	log.Println(
+		color.GreenString(from),
 		"\t",
 		color.CyanString(forward),
 		"\t",
 		color.RedString(packet.PacketName),
 		color.YellowString("#"+strconv.Itoa(int(packet.PacketId))),
 		"\t",
-		len(packet.Raw),
+		color.MagentaString(meta),
 	)
 }

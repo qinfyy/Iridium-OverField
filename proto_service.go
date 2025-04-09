@@ -72,7 +72,7 @@ func GetProtoById(id uint16) *desc.MessageDescriptor {
 func GetProtoNameById(id uint16) string {
 	protoName, ok := packetIdMap[id]
 	if !ok {
-		return ""
+		return "Unknown"
 	}
 	return protoName
 }

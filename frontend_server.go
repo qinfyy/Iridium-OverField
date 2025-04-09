@@ -7,12 +7,13 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-gonic/contrib/static"
 	"github.com/gin-gonic/gin"
 )
 
-var eventStream = make(chan string)
+var eventStream = make(chan string, 10000)
 
 //go:embed frontend/public
 var staticFolder embed.FS
@@ -34,37 +35,73 @@ func startServer() {
 
 func apiStart(c *gin.Context) {
 	go openCapture()
+	c.Status(http.StatusOK)
 }
 
 func apiStop(c *gin.Context) {
 	go closeHandle()
+	c.Status(http.StatusOK)
 }
 
 func apiUpload(c *gin.Context) {
 	file, err := c.FormFile("file")
 	if err != nil {
 		log.Println("Could not handle upload file", err)
+		c.Status(http.StatusBadRequest)
 		return
 	}
 	err = c.SaveUploadedFile(file, os.TempDir()+file.Filename)
 	if err != nil {
 		log.Println("Could not handle upload file", err)
+		c.Status(http.StatusInternalServerError)
 		return
 	}
 	go openPcap(os.TempDir() + file.Filename)
+	c.Status(http.StatusOK)
 }
 
 func stream(c *gin.Context) {
-	c.Stream(func(w io.Writer) bool {
-		c.SSEvent("packetNotify", <-eventStream)
-		return true
-	})
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("Access-Control-Allow-Origin", "*")
+
+	w := c.Writer
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		c.AbortWithStatus(http.StatusInternalServerError)
+		return
+	}
+
+	for {
+		select {
+		case msg, ok := <-eventStream:
+			if !ok {
+				// channel closed, exit
+				return
+			}
+			// 格式: "event: packetNotify\ndata: ...\n\n"
+			io.WriteString(w, "event: packetNotify\n")
+			io.WriteString(w, "data: ")
+			io.WriteString(w, msg)
+			io.WriteString(w, "\n\n")
+			flusher.Flush()
+
+			// 控制最大发送速率，避免卡死前端
+			time.Sleep(1 * 10)
+
+		case <-c.Request.Context().Done():
+			return
+		}
+	}
 }
 
 func sendStreamMsg(msg string) {
-	go func() {
-		eventStream <- msg
-	}()
+	//go func() {
+	//	eventStream <- msg
+	//}()
+
+	eventStream <- msg
 }
 
 type embedFileSystem struct {
